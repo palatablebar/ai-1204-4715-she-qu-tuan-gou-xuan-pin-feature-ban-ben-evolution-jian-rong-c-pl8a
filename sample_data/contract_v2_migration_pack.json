@@ -1,0 +1,36 @@
+{
+  "contract_v2": {
+    "contract_id": "captain_selection_core",
+    "schema_version": "v2",
+    "effective_from": "2026-06-01T00:00:00Z",
+    "effective_to": "2026-12-31T23:59:59Z",
+    "description": "社区团购团长选品演进特征集合 v2（新增 14 日复购与鲜度毛利特征）",
+    "fields": [
+      {"name": "repurchase_rate_7d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "repurchase_rate_7d"},
+      {"name": "repurchase_rate_14d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "repurchase_rate_14d"},
+      {"name": "repurchase_rate_30d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "repurchase_rate_30d"},
+      {"name": "redemption_rate_14d", "dtype": "float", "required": true, "default_value": 0.85, "source_alias": "redemption_rate_14d"},
+      {"name": "gmv_sum_30d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "gmv_sum_30d"},
+      {"name": "freshness_margin", "dtype": "float", "required": false, "default_value": 0.12, "source_alias": "freshness_margin"},
+      {"name": "commission_rate", "dtype": "float", "required": false, "default_value": 0.10, "source_alias": "commission_rate"}
+    ]
+  },
+  "transform_v2_params": {
+    "source_version": "v1",
+    "target_version": "v2",
+    "column_mapping": {
+      "repurchase_rate_7d": "repurchase_rate_7d",
+      "repurchase_rate_14d": "repurchase_rate_14d",
+      "repurchase_rate_30d": "repurchase_rate_30d",
+      "redemption_rate_14d": "redemption_rate_14d",
+      "gmv_sum_30d": "gmv_sum_30d",
+      "freshness_margin": "freshness_margin",
+      "commission_rate": "commission_rate"
+    },
+    "scale_mode": "welford_zscore",
+    "clip_zscore": 5.0,
+    "backfill_overrides": {
+      "freshness_margin": 0.14
+    }
+  }
+}

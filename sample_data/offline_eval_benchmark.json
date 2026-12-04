@@ -1,0 +1,24 @@
+{
+  "benchmark_name": "captain_repurchase_offline_eval_2026q1",
+  "k": 3,
+  "queries": [
+    {
+      "query_id": "Q-CAP-HZ-001",
+      "captain_id": "CAP-HZ-001",
+      "ranked_skus": ["SKU-EGG-30", "SKU-MILK-12", "SKU-PORK-500", "SKU-APPLE-5J"],
+      "relevant_skus": ["SKU-EGG-30", "SKU-PORK-500"]
+    },
+    {
+      "query_id": "Q-CAP-HZ-002",
+      "captain_id": "CAP-HZ-002",
+      "ranked_skus": ["SKU-PORK-500", "SKU-EGG-30", "SKU-RICE-10K"],
+      "relevant_skus": ["SKU-EGG-30"]
+    },
+    {
+      "query_id": "Q-ZERO-POSITIVE",
+      "captain_id": "CAP-CD-003",
+      "ranked_skus": ["SKU-OIL-5L", "SKU-RICE-10K"],
+      "relevant_skus": []
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "as_of": "2026-03-20T00:00:00Z",
+  "future_leakage_orders": [
+    {"order_id": "ORD-FUT-901", "captain_id": "CAP-HZ-001", "buyer_id": "B-99", "sku_id": "SKU-APPLE-5J", "event_ts": "2026-03-20T00:00:00Z", "gmv_fen": 99000, "redeemed": true},
+    {"order_id": "ORD-FUT-902", "captain_id": "CAP-HZ-001", "buyer_id": "B-99", "sku_id": "SKU-APPLE-5J", "event_ts": "2026-03-22T12:00:00Z", "gmv_fen": 88000, "redeemed": true}
+  ],
+  "timeout_request": {
+    "captain_id": "CAP-HZ-001",
+    "region": "east_china",
+    "tier": "gold",
+    "fetch_latency_ms": 420.0,
+    "missing_feature_ratio": 0.08,
+    "top_k": 4
+  },
+  "high_missing_request": {
+    "captain_id": "CAP-HZ-002",
+    "region": "east_china",
+    "tier": "silver",
+    "fetch_latency_ms": 45.0,
+    "missing_feature_ratio": 0.62,
+    "top_k": 3
+  },
+  "constant_price_batch": [
+    {"sku_id": "SKU-CONST-1", "gmv_sum_30d": 1000000001.0, "unit_price_fen": 1990.0, "repurchase_rate_7d": 0.4},
+    {"sku_id": "SKU-CONST-2", "gmv_sum_30d": 1000000002.0, "unit_price_fen": 1990.0, "repurchase_rate_7d": 0.4},
+    {"sku_id": "SKU-CONST-3", "gmv_sum_30d": 1000000003.0, "unit_price_fen": 1990.0, "repurchase_rate_7d": 0.4}
+  ],
+  "empty_candidate_request": {
+    "captain_id": "CAP-EMPTY-001",
+    "region": "northwest",
+    "tier": "bronze",
+    "candidates": []
+  }
+}

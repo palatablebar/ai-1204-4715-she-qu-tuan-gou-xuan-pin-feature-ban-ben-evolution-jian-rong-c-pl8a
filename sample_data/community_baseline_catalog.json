@@ -1,0 +1,54 @@
+{
+  "contract_v1": {
+    "contract_id": "captain_selection_core",
+    "schema_version": "v1",
+    "effective_from": "2026-01-01T00:00:00Z",
+    "effective_to": "2026-06-01T00:00:00Z",
+    "description": "社区团购团长选品基础特征集合 v1",
+    "fields": [
+      {"name": "repurchase_rate_7d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "repurchase_rate_7d"},
+      {"name": "repurchase_rate_30d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "repurchase_rate_30d"},
+      {"name": "redemption_rate_14d", "dtype": "float", "required": true, "default_value": 0.85, "source_alias": "redemption_rate_14d"},
+      {"name": "gmv_sum_30d", "dtype": "float", "required": true, "default_value": 0.0, "source_alias": "gmv_sum_30d"},
+      {"name": "commission_rate", "dtype": "float", "required": false, "default_value": 0.10, "source_alias": "commission_rate"}
+    ]
+  },
+  "captains": [
+    {"captain_id": "CAP-HZ-001", "region": "east_china", "tier": "gold", "community_size": 680},
+    {"captain_id": "CAP-HZ-002", "region": "east_china", "tier": "silver", "community_size": 410},
+    {"captain_id": "CAP-CD-003", "region": "southwest", "tier": "gold", "community_size": 790}
+  ],
+  "candidates": [
+    {"sku_id": "SKU-EGG-30", "title": "农家散养鲜鸡蛋30枚", "category": "fresh_egg", "region": "east_china", "unit_price_fen": 2590, "commission_rate": 0.11, "freshness_margin": 0.16, "base_popularity": 0.92},
+    {"sku_id": "SKU-MILK-12", "title": "低温巴氏鲜牛奶12盒", "category": "dairy", "region": "east_china", "unit_price_fen": 3990, "commission_rate": 0.12, "freshness_margin": 0.18, "base_popularity": 0.88},
+    {"sku_id": "SKU-RICE-10K", "title": "五常长粒香大米10kg", "category": "grain", "region": "east_china", "unit_price_fen": 5890, "commission_rate": 0.09, "freshness_margin": 0.07, "base_popularity": 0.84},
+    {"sku_id": "SKU-PORK-500", "title": "冷鲜五花肉500g", "category": "meat", "region": "east_china", "unit_price_fen": 1990, "commission_rate": 0.13, "freshness_margin": 0.21, "base_popularity": 0.86},
+    {"sku_id": "SKU-APPLE-5J", "title": "烟台红富士苹果5斤", "category": "fruit", "region": "east_china", "unit_price_fen": 2290, "commission_rate": 0.14, "freshness_margin": 0.15, "base_popularity": 0.81},
+    {"sku_id": "SKU-OIL-5L", "title": "压榨一级花生油5L", "category": "oil", "region": "southwest", "unit_price_fen": 9900, "commission_rate": 0.08, "freshness_margin": 0.06, "base_popularity": 0.79}
+  ],
+  "static_fallback_catalog": [
+    {"sku_id": "SKU-EGG-30", "title": "农家散养鲜鸡蛋30枚", "region": "east_china", "tier": "all", "hot_score": 0.96, "unit_price_fen": 2590},
+    {"sku_id": "SKU-PORK-500", "title": "冷鲜五花肉500g", "region": "east_china", "tier": "all", "hot_score": 0.91, "unit_price_fen": 1990},
+    {"sku_id": "SKU-MILK-12", "title": "低温巴氏鲜牛奶12盒", "region": "east_china", "tier": "all", "hot_score": 0.89, "unit_price_fen": 3990},
+    {"sku_id": "SKU-RICE-10K", "title": "五常长粒香大米10kg", "region": "east_china", "tier": "all", "hot_score": 0.85, "unit_price_fen": 5890},
+    {"sku_id": "SKU-OIL-5L", "title": "压榨一级花生油5L", "region": "southwest", "tier": "all", "hot_score": 0.83, "unit_price_fen": 9900}
+  ],
+  "order_logs": [
+    {"order_id": "ORD-1001", "captain_id": "CAP-HZ-001", "buyer_id": "B-01", "sku_id": "SKU-EGG-30", "event_ts": "2026-03-05T08:00:00Z", "gmv_fen": 2590, "redeemed": true},
+    {"order_id": "ORD-1002", "captain_id": "CAP-HZ-001", "buyer_id": "B-01", "sku_id": "SKU-EGG-30", "event_ts": "2026-03-12T09:15:00Z", "gmv_fen": 2590, "redeemed": true},
+    {"order_id": "ORD-1003", "captain_id": "CAP-HZ-001", "buyer_id": "B-02", "sku_id": "SKU-EGG-30", "event_ts": "2026-03-16T10:30:00Z", "gmv_fen": 5180, "redeemed": true},
+    {"order_id": "ORD-1004", "captain_id": "CAP-HZ-001", "buyer_id": "B-02", "sku_id": "SKU-EGG-30", "event_ts": "2026-03-19T14:20:00Z", "gmv_fen": 2590, "redeemed": true},
+    {"order_id": "ORD-1005", "captain_id": "CAP-HZ-001", "buyer_id": "B-03", "sku_id": "SKU-MILK-12", "event_ts": "2026-03-04T07:40:00Z", "gmv_fen": 3990, "redeemed": true},
+    {"order_id": "ORD-1006", "captain_id": "CAP-HZ-001", "buyer_id": "B-03", "sku_id": "SKU-MILK-12", "event_ts": "2026-03-14T07:55:00Z", "gmv_fen": 3990, "redeemed": true},
+    {"order_id": "ORD-1007", "captain_id": "CAP-HZ-001", "buyer_id": "B-04", "sku_id": "SKU-MILK-12", "event_ts": "2026-03-18T11:00:00Z", "gmv_fen": 7980, "redeemed": true},
+    {"order_id": "ORD-1008", "captain_id": "CAP-HZ-001", "buyer_id": "B-05", "sku_id": "SKU-RICE-10K", "event_ts": "2026-02-26T16:10:00Z", "gmv_fen": 5890, "redeemed": true},
+    {"order_id": "ORD-1009", "captain_id": "CAP-HZ-001", "buyer_id": "B-06", "sku_id": "SKU-RICE-10K", "event_ts": "2026-03-15T18:00:00Z", "gmv_fen": 5890, "redeemed": false},
+    {"order_id": "ORD-1010", "captain_id": "CAP-HZ-001", "buyer_id": "B-07", "sku_id": "SKU-PORK-500", "event_ts": "2026-03-10T09:00:00Z", "gmv_fen": 3980, "redeemed": true},
+    {"order_id": "ORD-1011", "captain_id": "CAP-HZ-001", "buyer_id": "B-07", "sku_id": "SKU-PORK-500", "event_ts": "2026-03-17T09:30:00Z", "gmv_fen": 1990, "redeemed": true},
+    {"order_id": "ORD-1012", "captain_id": "CAP-HZ-001", "buyer_id": "B-08", "sku_id": "SKU-APPLE-5J", "event_ts": "2026-03-11T15:00:00Z", "gmv_fen": 2290, "redeemed": true},
+    {"order_id": "ORD-1013", "captain_id": "CAP-HZ-002", "buyer_id": "B-11", "sku_id": "SKU-EGG-30", "event_ts": "2026-03-13T08:15:00Z", "gmv_fen": 2590, "redeemed": true},
+    {"order_id": "ORD-1014", "captain_id": "CAP-HZ-002", "buyer_id": "B-11", "sku_id": "SKU-EGG-30", "event_ts": "2026-03-18T08:45:00Z", "gmv_fen": 2590, "redeemed": true},
+    {"order_id": "ORD-1015", "captain_id": "CAP-HZ-002", "buyer_id": "B-12", "sku_id": "SKU-PORK-500", "event_ts": "2026-03-16T12:10:00Z", "gmv_fen": 1990, "redeemed": true}
+  ],
+  "default_as_of": "2026-03-20T00:00:00Z"
+}
