@@ -26,6 +26,8 @@ def compute_voucher_digest(
     serving_mode: str,
     fallback_reason: str,
     top_skus: Iterable[str],
+    stale_age_seconds: float = 0.0,
+    circuit_phase: str = "",
 ) -> str:
     payload = {
         "captain_id": captain_id,
@@ -36,6 +38,8 @@ def compute_voucher_digest(
         "cache_status": cache_status,
         "serving_mode": serving_mode,
         "fallback_reason": fallback_reason,
+        "stale_age_seconds": round(float(stale_age_seconds), 3),
+        "circuit_phase": circuit_phase,
         "top_skus": list(top_skus),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -53,6 +57,8 @@ def verify_voucher_integrity(voucher: LineageVoucher) -> bool:
         serving_mode=voucher.serving_mode,
         fallback_reason=voucher.fallback_reason,
         top_skus=voucher.top_skus,
+        stale_age_seconds=voucher.stale_age_seconds,
+        circuit_phase=voucher.circuit_phase,
     )
     return expected == voucher.voucher_digest
 
@@ -81,7 +87,7 @@ def reconcile_mesh_state(
 
     for v in voucher_list:
         version_counts[v.schema_version] += 1
-        if v.serving_mode == "static_fallback":
+        if v.serving_mode in {"static_fallback", "stale_cache_ranked"}:
             degraded_count += 1
             if not v.fallback_reason:
                 anomalies.append(
@@ -89,9 +95,18 @@ def reconcile_mesh_state(
                         code="UNEXPLAINED_FALLBACK",
                         severity="high",
                         subject_id=v.voucher_id,
-                        detail="Degraded voucher missing fallback_reason",
+                        detail=f"Degraded voucher ({v.serving_mode}) missing fallback_reason",
                     )
                 )
+        if v.serving_mode == "stale_cache_ranked" and v.stale_age_seconds <= 0.0:
+            anomalies.append(
+                ReconciliationAnomaly(
+                    code="STALE_CACHE_WITHOUT_AGE",
+                    severity="medium",
+                    subject_id=v.voucher_id,
+                    detail="stale_cache_ranked voucher must record a positive stale_age_seconds",
+                )
+            )
         if not verify_voucher_integrity(v):
             anomalies.append(
                 ReconciliationAnomaly(

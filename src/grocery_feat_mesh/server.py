@@ -56,11 +56,18 @@ def dispatch_request(
 
     try:
         if verb == "GET" and path == "/healthz":
+            region = query.get("region", [None])[0]
+            cushion_state = (
+                runtime.cushion.get_cushion_state(region=region)
+                if region
+                else runtime.cushion.get_cushion_state()
+            )
             return HTTPStatus.OK, {
                 "status": "ok",
                 "service": "grocery_feat_mesh",
                 "journal_mode": runtime.vault.journal_mode(),
-                "cushion_mode": runtime.cushion.get_cushion_state().mode,
+                "cushion_mode": cushion_state.mode,
+                "region": region or "global",
             }
 
         if verb == "GET" and path == "/routes":
@@ -147,6 +154,8 @@ def dispatch_request(
                 timeout_budget_ms=payload.get("timeout_budget_ms"),
                 max_missing_ratio=payload.get("max_missing_ratio"),
                 consecutive_failures=int(payload.get("consecutive_failures", 0)),
+                region=payload.get("region"),
+                opened_at_epoch=payload.get("opened_at_epoch"),
             )
             return HTTPStatus.OK, {"cushion_state": state.to_dict()}
 

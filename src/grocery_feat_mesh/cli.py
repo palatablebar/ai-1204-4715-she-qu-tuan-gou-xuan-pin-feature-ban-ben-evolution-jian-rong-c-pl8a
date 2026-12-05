@@ -20,7 +20,7 @@ from grocery_feat_mesh.core.mesh_vault import MeshVault
 from grocery_feat_mesh.lineage_voucher.service import LineageVoucherService
 from grocery_feat_mesh.repurchase_rank.contracts import CandidateSkuMeta, EvalQueryRecord
 from grocery_feat_mesh.repurchase_rank.service import RepurchaseRankService
-from grocery_feat_mesh.staleness_guard.contracts import CachePolicy
+from grocery_feat_mesh.staleness_guard.contracts import CachePolicy, StaleCachePolicy
 from grocery_feat_mesh.staleness_guard.service import StalenessGuardService
 from grocery_feat_mesh.timeout_cushion.contracts import (
     CushionConflictError,
@@ -72,6 +72,9 @@ class FeatureMeshRuntime:
                 reject_on_contract_change=bool(cache_cfg.get("reject_on_contract_change", True)),
                 reject_on_transform_change=bool(cache_cfg.get("reject_on_transform_change", True)),
             ),
+            stale_policy=StaleCachePolicy(
+                grace_seconds=float(cache_cfg.get("stale_grace_seconds", 300.0)),
+            ),
         )
         self.ranker = RepurchaseRankService(
             version_weights=self.policy.get("ranking_weights")
@@ -84,6 +87,10 @@ class FeatureMeshRuntime:
                 max_missing_ratio=float(cushion_cfg.get("max_missing_ratio", 0.35)),
                 consecutive_failures_to_open=int(cushion_cfg.get("consecutive_failures_to_open", 2)),
                 default_top_k=int(cushion_cfg.get("default_top_k", 5)),
+                cooldown_seconds=float(cushion_cfg.get("cooldown_seconds", 60.0)),
+                stale_cache_grace_seconds=float(
+                    cushion_cfg.get("stale_cache_grace_seconds", cache_cfg.get("stale_grace_seconds", 300.0))
+                ),
             ),
         )
         self.vouchers = LineageVoucherService(self.vault)
@@ -165,7 +172,10 @@ class FeatureMeshRuntime:
         transform_config: TransformConfig | None = None,
         now_epoch: float | None = None,
     ) -> dict[str, Any]:
+        import time as _time
+
         ts = as_of or self.default_as_of
+        effective_now = _time.time() if now_epoch is None else float(now_epoch)
         contract = self.catalog.resolve_active_contract(contract_id, ts)
         cfg = transform_config or TransformConfig(
             source_version=self.active_transform_config.source_version,
@@ -187,38 +197,53 @@ class FeatureMeshRuntime:
             ]
         )
 
-        def _recompute():
-            extracted = self.extractor.extract_captain_features(
+        # Capture the raw slot snapshot before any recompute so a slightly-stale row can
+        # still be adjudicated for personalization when the online path later fails.
+        cache_key, pre_cached_entry = self.staleness.load_cached_entry(captain_id, contract, ts)
+
+        # Per-region breaker gate, evaluated BEFORE extraction/ranking. An open region (or
+        # the global operator kill switch) skips extraction entirely and serves fallback.
+        plan = self.cushion.begin_request(region, now_epoch=effective_now)
+
+        envelope = None
+        online_outcome = None
+        observed_missing = (
+            float(missing_feature_ratio_override) if missing_feature_ratio_override is not None else 0.0
+        )
+        if plan.should_attempt_online:
+            def _recompute():
+                extracted = self.extractor.extract_captain_features(
+                    captain_id=captain_id,
+                    as_of=ts,
+                    sku_ids=sku_list,
+                    sku_attributes=self._sku_attributes(sku_list),
+                )
+                return self.migrator.migrate_window_rows(
+                    captain_id=captain_id,
+                    window_rows=extracted.rows,
+                    contract=contract,
+                    config=cfg,
+                )
+
+            envelope = self.staleness.get_or_recompute_matrix(
                 captain_id=captain_id,
-                as_of=ts,
-                sku_ids=sku_list,
-                sku_attributes=self._sku_attributes(sku_list),
-            )
-            return self.migrator.migrate_window_rows(
-                captain_id=captain_id,
-                window_rows=extracted.rows,
                 contract=contract,
-                config=cfg,
+                transform_digest=t_digest,
+                as_of=ts,
+                recompute_fn=_recompute,
+                now_epoch=effective_now,
+            )
+            online_outcome = self.ranker.score_envelope(
+                envelope=envelope,
+                candidate_metas=self.candidate_catalog,
+                top_k=top_k,
+            )
+            observed_missing = (
+                float(missing_feature_ratio_override)
+                if missing_feature_ratio_override is not None
+                else envelope.bundle.missing_field_ratio
             )
 
-        envelope = self.staleness.get_or_recompute_matrix(
-            captain_id=captain_id,
-            contract=contract,
-            transform_digest=t_digest,
-            as_of=ts,
-            recompute_fn=_recompute,
-            now_epoch=now_epoch,
-        )
-        online_outcome = self.ranker.score_envelope(
-            envelope=envelope,
-            candidate_metas=self.candidate_catalog,
-            top_k=top_k,
-        )
-        observed_missing = (
-            float(missing_feature_ratio_override)
-            if missing_feature_ratio_override is not None
-            else envelope.bundle.missing_field_ratio
-        )
         telemetry = FeatureFetchTelemetry(
             fetch_latency_ms=float(fetch_latency_ms),
             missing_feature_ratio=observed_missing,
@@ -226,11 +251,41 @@ class FeatureMeshRuntime:
             region=region,
             tier=tier,
         )
+
+        # On degradation, adjudicate whether a slightly-expired but contract-compatible
+        # snapshot may preserve personalization instead of dropping to the static list.
+        stale_outcome = None
+        stale_age = 0.0
+        stale_adjudication = None
+        if pre_cached_entry is not None:
+            stale_adjudication = self.staleness.adjudicate_stale_snapshot(
+                captain_id=captain_id,
+                contract=contract,
+                transform_digest=t_digest,
+                as_of=ts,
+                now_epoch=effective_now,
+                cached_entry=pre_cached_entry,
+                cache_key=cache_key,
+            )
+            if stale_adjudication.usable and stale_adjudication.bundle is not None:
+                salvaged = self.ranker.score_single(
+                    bundle=stale_adjudication.bundle,
+                    candidate_metas=self.candidate_catalog,
+                    top_k=top_k,
+                )
+                if salvaged.status_code == "OK" and salvaged.items:
+                    stale_outcome = salvaged
+                    stale_age = stale_adjudication.age_seconds
+
         decision = self.cushion.evaluate_and_serve(
             captain_id=captain_id,
             telemetry=telemetry,
             online_outcome=online_outcome,
             top_k=top_k,
+            now_epoch=effective_now,
+            stale_outcome=stale_outcome,
+            stale_age_seconds=stale_age,
+            plan=plan,
         )
         voucher = self.vouchers.issue_voucher(
             contract=contract,
@@ -244,14 +299,26 @@ class FeatureMeshRuntime:
                 "schema_fingerprint": contract.schema_fingerprint,
                 "lock_version": contract.lock_version,
             },
-            "cache": {
-                "cache_key": envelope.cache_key,
-                "cache_status": envelope.cache_status,
-                "recomputed": envelope.recomputed,
-                "stale_reason": envelope.stale_reason,
-                "transform_digest": envelope.bundle.transform_digest,
+            "region": region,
+            "circuit": {
+                "switch_key": plan.switch_key,
+                "phase": plan.phase,
+                "should_attempt_online": plan.should_attempt_online,
+                "is_probe": plan.is_probe,
+                "switch_mode": decision.switch_mode,
+                "switch_lock_version": decision.switch_lock_version,
             },
-            "online_ranking": online_outcome.to_dict(),
+            "cache": {
+                "cache_key": envelope.cache_key if envelope is not None else cache_key,
+                "cache_status": envelope.cache_status if envelope is not None else "BYPASSED_ON_DEGRADE",
+                "recomputed": envelope.recomputed if envelope is not None else False,
+                "stale_reason": envelope.stale_reason if envelope is not None else "",
+                "transform_digest": envelope.bundle.transform_digest if envelope is not None else t_digest,
+                "stale_adjudication": (
+                    stale_adjudication.to_dict() if stale_adjudication is not None else None
+                ),
+            },
+            "online_ranking": online_outcome.to_dict() if online_outcome is not None else None,
             "decision": decision.to_dict(),
             "voucher": voucher.to_dict(),
         }
@@ -291,6 +358,7 @@ class FeatureMeshRuntime:
         known = self.catalog.list_contracts(contract_id)
         overlaps = self.catalog.check_window_overlaps(contract_id, ignore_superseded=True)
         cushion_state = self.cushion.get_cushion_state()
+        region_states = self.cushion.list_region_states()
         reconcile = self.vouchers.reconcile_consistency(
             active_contract=active,
             cushion_state=cushion_state,
@@ -299,6 +367,7 @@ class FeatureMeshRuntime:
         return {
             "window_conflicts": overlaps.to_dict(),
             "cushion_state": cushion_state.to_dict(),
+            "region_cushion_states": [state.to_dict() for state in region_states],
             "reconciliation": reconcile.to_dict(),
         }
 
@@ -415,10 +484,11 @@ def build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--missing-ratio", type=float, default=None)
     rec.add_argument("--top-k", type=int, default=4)
 
-    cush = sub.add_parser("set-cushion", help="Update persisted timeout cushion switch with optimistic lock")
-    cush.add_argument("--mode", required=True, choices=["normal", "forced_fallback", "circuit_open"])
+    cush = sub.add_parser("set-cushion", help="Update a persisted per-region timeout cushion switch with optimistic lock")
+    cush.add_argument("--mode", required=True, choices=["normal", "forced_fallback", "circuit_open", "half_open"])
     cush.add_argument("--expected-lock", type=int, required=True)
     cush.add_argument("--reason", default="operator_override")
+    cush.add_argument("--region", default=None, help="Region whose independent breaker switch to update")
 
     sub.add_parser("audit", help="Run cross-module contract, cache, cushion, and voucher reconciliation")
     return parser
@@ -452,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
                 expected_lock_version=args.expected_lock,
                 mode=args.mode,
                 reason=args.reason,
+                region=args.region,
             )
             output = {"cushion_state": state.to_dict()}
         elif args.command == "audit":

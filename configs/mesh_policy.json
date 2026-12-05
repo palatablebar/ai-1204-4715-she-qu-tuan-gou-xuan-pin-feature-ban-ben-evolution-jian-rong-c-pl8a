@@ -4,7 +4,8 @@
   "cache_policy": {
     "ttl_seconds": 900,
     "reject_on_contract_change": true,
-    "reject_on_transform_change": true
+    "reject_on_transform_change": true,
+    "stale_grace_seconds": 300
   },
   "transform_policy": {
     "clip_zscore": 6.0,
@@ -42,6 +43,8 @@
     "timeout_budget_ms": 180.0,
     "max_missing_ratio": 0.35,
     "consecutive_failures_to_open": 2,
-    "default_top_k": 5
+    "default_top_k": 5,
+    "cooldown_seconds": 60.0,
+    "stale_cache_grace_seconds": 300
   }
 }

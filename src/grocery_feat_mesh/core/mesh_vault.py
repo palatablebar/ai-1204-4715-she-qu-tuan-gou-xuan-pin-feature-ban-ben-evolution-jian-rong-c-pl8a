@@ -85,7 +85,9 @@ CREATE TABLE IF NOT EXISTS cushion_switches (
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
     reason TEXT NOT NULL DEFAULT '',
     lock_version INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    opened_at_epoch REAL NOT NULL DEFAULT 0.0,
+    region TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS static_fallback_items (
@@ -109,7 +111,9 @@ CREATE TABLE IF NOT EXISTS lineage_vouchers (
     fallback_reason TEXT NOT NULL DEFAULT '',
     top_skus_json TEXT NOT NULL,
     voucher_digest TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    stale_age_seconds REAL NOT NULL DEFAULT 0.0,
+    circuit_phase TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -134,6 +138,28 @@ class MeshVault:
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA_DDL)
+            self._migrate_legacy_columns()
+
+    def _migrate_legacy_columns(self) -> None:
+        """Add per-region/self-healing and voucher columns to legacy vaults without dropping state."""
+        cushion_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(cushion_switches)")}
+        if "opened_at_epoch" not in cushion_cols:
+            self._conn.execute(
+                "ALTER TABLE cushion_switches ADD COLUMN opened_at_epoch REAL NOT NULL DEFAULT 0.0"
+            )
+        if "region" not in cushion_cols:
+            self._conn.execute(
+                "ALTER TABLE cushion_switches ADD COLUMN region TEXT NOT NULL DEFAULT ''"
+            )
+        voucher_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(lineage_vouchers)")}
+        if "stale_age_seconds" not in voucher_cols:
+            self._conn.execute(
+                "ALTER TABLE lineage_vouchers ADD COLUMN stale_age_seconds REAL NOT NULL DEFAULT 0.0"
+            )
+        if "circuit_phase" not in voucher_cols:
+            self._conn.execute(
+                "ALTER TABLE lineage_vouchers ADD COLUMN circuit_phase TEXT NOT NULL DEFAULT ''"
+            )
 
     @property
     def db_path(self) -> str:
@@ -437,6 +463,7 @@ class MeshVault:
         switch_key: str,
         timeout_budget_ms: float = 180.0,
         max_missing_ratio: float = 0.35,
+        region: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             row = self._conn.execute(
@@ -449,10 +476,11 @@ class MeshVault:
                     """
                     INSERT INTO cushion_switches (
                         switch_key, mode, timeout_budget_ms, max_missing_ratio,
-                        consecutive_failures, reason, lock_version, updated_at
-                    ) VALUES (?, 'normal', ?, ?, 0, 'initialized', 1, ?)
+                        consecutive_failures, reason, lock_version, updated_at,
+                        opened_at_epoch, region
+                    ) VALUES (?, 'normal', ?, ?, 0, 'initialized', 1, ?, 0.0, ?)
                     """,
-                    (switch_key, float(timeout_budget_ms), float(max_missing_ratio), now_ts),
+                    (switch_key, float(timeout_budget_ms), float(max_missing_ratio), now_ts, region),
                 )
                 row = self._conn.execute(
                     "SELECT * FROM cushion_switches WHERE switch_key = ?",
@@ -470,12 +498,14 @@ class MeshVault:
         max_missing_ratio: float,
         consecutive_failures: int,
         reason: str,
+        opened_at_epoch: float | None = None,
+        region: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 cur = self._conn.execute(
-                    "SELECT lock_version FROM cushion_switches WHERE switch_key = ?",
+                    "SELECT lock_version, opened_at_epoch, region FROM cushion_switches WHERE switch_key = ?",
                     (switch_key,),
                 ).fetchone()
                 if cur is None:
@@ -488,11 +518,14 @@ class MeshVault:
                     )
                 next_lock = actual + 1
                 now_ts = utc_now_iso()
+                next_opened = float(cur["opened_at_epoch"]) if opened_at_epoch is None else float(opened_at_epoch)
+                next_region = str(cur["region"]) if region is None else str(region)
                 res = self._conn.execute(
                     """
                     UPDATE cushion_switches
                     SET mode = ?, timeout_budget_ms = ?, max_missing_ratio = ?,
-                        consecutive_failures = ?, reason = ?, lock_version = ?, updated_at = ?
+                        consecutive_failures = ?, reason = ?, lock_version = ?, updated_at = ?,
+                        opened_at_epoch = ?, region = ?
                     WHERE switch_key = ? AND lock_version = ?
                     """,
                     (
@@ -503,6 +536,8 @@ class MeshVault:
                         reason,
                         next_lock,
                         now_ts,
+                        next_opened,
+                        next_region,
                         switch_key,
                         expected_lock_version,
                     ),
@@ -522,6 +557,7 @@ class MeshVault:
 
     @staticmethod
     def _row_to_switch(row: sqlite3.Row) -> dict[str, Any]:
+        key_set = set(row.keys())
         return {
             "switch_key": row["switch_key"],
             "mode": row["mode"],
@@ -531,7 +567,16 @@ class MeshVault:
             "reason": row["reason"],
             "lock_version": int(row["lock_version"]),
             "updated_at": row["updated_at"],
+            "opened_at_epoch": float(row["opened_at_epoch"]) if "opened_at_epoch" in key_set else 0.0,
+            "region": str(row["region"]) if "region" in key_set else "",
         }
+
+    def list_cushion_switches(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM cushion_switches ORDER BY switch_key ASC"
+            ).fetchall()
+            return [self._row_to_switch(r) for r in rows]
 
     def upsert_static_fallback_items(self, items: list[dict[str, Any]]) -> int:
         with self._lock:
@@ -598,8 +643,8 @@ class MeshVault:
                     voucher_id, captain_id, contract_id, schema_version,
                     schema_fingerprint, transform_digest, cache_status,
                     serving_mode, fallback_reason, top_skus_json,
-                    voucher_digest, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    voucher_digest, created_at, stale_age_seconds, circuit_phase
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     voucher["voucher_id"],
@@ -614,6 +659,8 @@ class MeshVault:
                     json.dumps(voucher["top_skus"], ensure_ascii=False),
                     voucher["voucher_digest"],
                     voucher.get("created_at") or utc_now_iso(),
+                    float(voucher.get("stale_age_seconds", 0.0) or 0.0),
+                    voucher.get("circuit_phase", ""),
                 ),
             )
 
@@ -627,6 +674,7 @@ class MeshVault:
                 """,
                 (int(limit),),
             ).fetchall()
+            col_set = {name for name in rows[0].keys()} if rows else set()
             return [
                 {
                     "voucher_id": r["voucher_id"],
@@ -641,6 +689,8 @@ class MeshVault:
                     "top_skus": json.loads(r["top_skus_json"]),
                     "voucher_digest": r["voucher_digest"],
                     "created_at": r["created_at"],
+                    "stale_age_seconds": float(r["stale_age_seconds"]) if "stale_age_seconds" in col_set else 0.0,
+                    "circuit_phase": str(r["circuit_phase"]) if "circuit_phase" in col_set else "",
                 }
                 for r in rows
             ]

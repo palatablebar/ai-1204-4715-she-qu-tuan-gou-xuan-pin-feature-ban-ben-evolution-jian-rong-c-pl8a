@@ -50,6 +50,8 @@ class LineageVoucherService:
             serving_mode=decision.serving_mode,
             fallback_reason=decision.reason if decision.degraded else "",
             top_skus=top_skus,
+            stale_age_seconds=decision.stale_age_seconds,
+            circuit_phase=decision.circuit_phase,
         )
         voucher = LineageVoucher(
             voucher_id=vid,
@@ -64,6 +66,8 @@ class LineageVoucherService:
             top_skus=top_skus,
             voucher_digest=digest,
             created_at=created_at,
+            stale_age_seconds=decision.stale_age_seconds,
+            circuit_phase=decision.circuit_phase,
         )
         self._vault.insert_lineage_voucher(voucher.to_dict())
         return voucher

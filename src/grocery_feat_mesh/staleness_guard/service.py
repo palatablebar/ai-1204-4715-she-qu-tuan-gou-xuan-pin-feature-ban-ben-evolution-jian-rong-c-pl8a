@@ -8,6 +8,7 @@ from typing import Callable
 from grocery_feat_mesh.contract_catalog.contracts import FeatureContractVersion
 from grocery_feat_mesh.core.mesh_vault import MeshVault
 from grocery_feat_mesh.staleness_guard.cache_guard import (
+    adjudicate_stale_cache,
     build_slot_cache_key,
     build_versioned_signature,
     evaluate_snapshot_freshness,
@@ -16,6 +17,8 @@ from grocery_feat_mesh.staleness_guard.contracts import (
     CachePolicy,
     GuardedMatrixEnvelope,
     SnapshotFreshnessResult,
+    StaleCacheAdjudication,
+    StaleCachePolicy,
 )
 from grocery_feat_mesh.transform_migrator.contracts import MigrationBundle
 
@@ -23,14 +26,25 @@ from grocery_feat_mesh.transform_migrator.contracts import MigrationBundle
 class StalenessGuardService:
     """Enforces TTL and version/transform-hash consistency over SQLite-backed feature snapshots."""
 
-    def __init__(self, vault: MeshVault, policy: CachePolicy | None = None) -> None:
+    def __init__(
+        self,
+        vault: MeshVault,
+        policy: CachePolicy | None = None,
+        stale_policy: StaleCachePolicy | None = None,
+    ) -> None:
         self._vault = vault
         self._policy = policy or CachePolicy()
         self._policy.validate()
+        self._stale_policy = stale_policy or StaleCachePolicy()
+        self._stale_policy.validate()
 
     @property
     def policy(self) -> CachePolicy:
         return self._policy
+
+    @property
+    def stale_policy(self) -> StaleCachePolicy:
+        return self._stale_policy
 
     def inspect_snapshot_freshness(
         self,
@@ -50,6 +64,52 @@ class StalenessGuardService:
             expected_transform_digest=transform_digest,
             now_epoch=now,
             policy=self._policy,
+        )
+
+    def load_cached_entry(
+        self,
+        captain_id: str,
+        contract: FeatureContractVersion,
+        as_of: str,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Read-only fetch of the raw persisted slot snapshot without recomputing it."""
+        cache_key = build_slot_cache_key(captain_id, contract.contract_id, as_of)
+        return cache_key, self._vault.get_feature_cache(cache_key)
+
+    def adjudicate_stale_snapshot(
+        self,
+        captain_id: str,
+        contract: FeatureContractVersion,
+        transform_digest: str,
+        as_of: str,
+        now_epoch: float | None = None,
+        cached_entry: dict[str, Any] | None = None,
+        cache_key: str | None = None,
+    ) -> StaleCacheAdjudication:
+        """Re-evaluate an expired slot and rule on salvaging it as a personalized fallback.
+
+        A snapshot captured before recomputation may be supplied so the adjudication sees
+        the original slightly-stale row even when the online path later overwrites it.
+        """
+        now = time.time() if now_epoch is None else float(now_epoch)
+        resolved_key = cache_key or build_slot_cache_key(captain_id, contract.contract_id, as_of)
+        cached = cached_entry if cached_entry is not None else self._vault.get_feature_cache(resolved_key)
+        freshness = evaluate_snapshot_freshness(
+            cache_key=resolved_key,
+            cached_entry=cached,
+            expected_contract=contract,
+            expected_transform_digest=transform_digest,
+            now_epoch=now,
+            policy=self._policy,
+        )
+        return adjudicate_stale_cache(
+            cache_key=resolved_key,
+            cached_entry=cached,
+            freshness=freshness,
+            expected_contract=contract,
+            expected_transform_digest=transform_digest,
+            now_epoch=now,
+            policy=self._stale_policy,
         )
 
     def get_or_recompute_matrix(

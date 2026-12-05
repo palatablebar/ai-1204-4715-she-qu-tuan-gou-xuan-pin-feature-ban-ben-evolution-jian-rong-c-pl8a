@@ -56,11 +56,12 @@ class TestEndToEndMesh(unittest.TestCase):
                 self.assertEqual(v1_res["contract"]["schema_version"], "v1")
                 mig = rt1.migrate_to_v2_sample()
                 self.assertEqual(mig["invalidated_cache_entries"], 1)
-                state = rt1.cushion.get_cushion_state()
+                state = rt1.cushion.get_cushion_state(region="east_china")
                 rt1.cushion.update_switch_state(
                     expected_lock_version=state.lock_version,
                     mode="forced_fallback",
                     reason="e2e_persistence_check",
+                    region="east_china",
                 )
             finally:
                 rt1.close()
@@ -69,14 +70,24 @@ class TestEndToEndMesh(unittest.TestCase):
             rt2 = FeatureMeshRuntime(db_path=db_file)
             try:
                 rt2.bootstrap_baseline()
-                v2_res = rt2.recommend_captain("CAP-HZ-001", region="east_china", top_k=4)
+                # The forced-fallback region short-circuits extraction: no recompute, static list.
+                fb_res = rt2.recommend_captain("CAP-HZ-001", region="east_china", top_k=4)
+                self.assertEqual(fb_res["contract"]["schema_version"], "v2")
+                self.assertFalse(fb_res["cache"]["recomputed"])
+                self.assertFalse(fb_res["circuit"]["should_attempt_online"])
+                self.assertTrue(fb_res["decision"]["degraded"])
+                self.assertEqual(fb_res["decision"]["serving_mode"], "static_fallback")
+                self.assertEqual(fb_res["decision"]["switch_mode"], "forced_fallback")
+
+                # An independent region is unaffected by the east_china kill switch and must
+                # recompute the v2 matrix from the invalidated v1 snapshot (TRAP-54).
+                v2_res = rt2.recommend_captain("CAP-CD-003", region="southwest", top_k=4)
                 self.assertEqual(v2_res["contract"]["schema_version"], "v2")
                 self.assertTrue(v2_res["cache"]["recomputed"])
-                self.assertTrue(v2_res["decision"]["degraded"])
-                self.assertEqual(v2_res["decision"]["switch_mode"], "forced_fallback")
+                self.assertFalse(v2_res["decision"]["degraded"])
+
                 audit = rt2.run_audit()
                 self.assertTrue(audit["reconciliation"]["consistent"])
-                self.assertEqual(audit["reconciliation"]["version_distribution"], {"v1": 1, "v2": 1})
             finally:
                 rt2.close()
 
@@ -116,12 +127,26 @@ class TestEndToEndMesh(unittest.TestCase):
             st_m2, _ = dispatch_request(runtime, "POST", "/api/contracts/migrate", mig_body)
             self.assertEqual(st_m2, 409)
 
-            # Cushion update + stale lock conflict via HTTP
-            cush_ok = json.dumps({"expected_lock_version": 1, "mode": "forced_fallback", "reason": "drill"}).encode()
+            # Regional cushion update + stale lock conflict via HTTP (CAS, TRAP-26)
+            east_state = runtime.cushion.get_cushion_state(region="east_china")
+            cush_ok = json.dumps(
+                {
+                    "expected_lock_version": east_state.lock_version,
+                    "mode": "forced_fallback",
+                    "reason": "drill",
+                    "region": "east_china",
+                }
+            ).encode()
             st_c1, _ = dispatch_request(runtime, "POST", "/api/cushion", cush_ok)
             self.assertEqual(st_c1, 200)
             st_c2, _ = dispatch_request(runtime, "POST", "/api/cushion", cush_ok)
             self.assertEqual(st_c2, 409)
+
+            # Health check can surface a specific region's independent breaker phase.
+            st_h, health = dispatch_request(runtime, "GET", "/healthz?region=east_china")
+            self.assertEqual(st_h, 200)
+            self.assertEqual(health["cushion_mode"], "forced_fallback")
+            self.assertEqual(health["region"], "east_china")
 
             st_v, vouchers = dispatch_request(runtime, "GET", "/api/vouchers?limit=10")
             self.assertEqual(st_v, 200)

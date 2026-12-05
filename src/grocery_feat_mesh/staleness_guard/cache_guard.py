@@ -6,7 +6,14 @@ import hashlib
 from typing import Any
 
 from grocery_feat_mesh.contract_catalog.contracts import FeatureContractVersion
-from grocery_feat_mesh.staleness_guard.contracts import CachePolicy, SnapshotFreshnessResult
+from grocery_feat_mesh.staleness_guard.contracts import (
+    SALVAGEABLE_STALE_STATUSES,
+    CachePolicy,
+    SnapshotFreshnessResult,
+    StaleCacheAdjudication,
+    StaleCachePolicy,
+)
+from grocery_feat_mesh.transform_migrator.contracts import MigrationBundle
 
 
 def build_slot_cache_key(captain_id: str, contract_id: str, as_of: str) -> str:
@@ -127,4 +134,119 @@ def evaluate_snapshot_freshness(
         expected_schema_version=expected_contract.schema_version,
         stored_transform_digest=stored_td,
         expected_transform_digest=expected_transform_digest,
+    )
+
+
+def adjudicate_stale_cache(
+    cache_key: str,
+    cached_entry: dict[str, Any] | None,
+    freshness: SnapshotFreshnessResult,
+    expected_contract: FeatureContractVersion,
+    expected_transform_digest: str,
+    now_epoch: float,
+    policy: StaleCachePolicy,
+) -> StaleCacheAdjudication:
+    """Decide whether an expired-but-compatible snapshot may still serve personalization.
+
+    Two axes are adjudicated jointly (the acceptance gate from the recommendation entry
+    contract):
+
+    1. Staleness depth — only age-driven ``TTL_EXPIRED`` snapshots inside the bounded
+       grace window are candidates. Beyond the grace window they are too stale.
+    2. Contract compatibility — schema version, schema fingerprint and transform digest
+       must all still match and the row must not be explicitly invalidated. Any drift
+       means delisted SKUs or an incompatible matrix, so the static hot list wins.
+
+    Everything else (cache miss, version/fingerprint/transform drift, invalidation) is
+    rejected so callers fall through to the static fallback rather than serving a
+    possibly-dangerous snapshot.
+    """
+    policy.validate()
+    ttl = int(cached_entry.get("ttl_seconds", 0)) if cached_entry else 0
+    age = max(0.0, round(now_epoch - float(cached_entry["created_epoch"]), 3)) if cached_entry else 0.0
+
+    if cached_entry is None:
+        return StaleCacheAdjudication(
+            cache_key=cache_key,
+            usable=False,
+            status_code="STALE_REJECTED_NO_CACHE",
+            reason="no_cached_snapshot_to_salvage",
+            age_seconds=age,
+            ttl_seconds=ttl,
+            grace_seconds=policy.grace_seconds,
+            schema_compatible=False,
+        )
+
+    if cached_entry.get("invalidated"):
+        return StaleCacheAdjudication(
+            cache_key=cache_key,
+            usable=False,
+            status_code="STALE_REJECTED_INVALIDATED",
+            reason="explicitly_invalidated_snapshot",
+            age_seconds=age,
+            ttl_seconds=ttl,
+            grace_seconds=policy.grace_seconds,
+            schema_compatible=False,
+        )
+
+    if freshness.status_code not in SALVAGEABLE_STALE_STATUSES:
+        return StaleCacheAdjudication(
+            cache_key=cache_key,
+            usable=False,
+            status_code=f"STALE_REJECTED:{freshness.status_code}",
+            reason=f"non_salvageable_drift:{freshness.reason}",
+            age_seconds=age,
+            ttl_seconds=ttl,
+            grace_seconds=policy.grace_seconds,
+            schema_compatible=False,
+        )
+
+    stored_version = str(cached_entry.get("schema_version", ""))
+    stored_fp = str(cached_entry.get("schema_fingerprint", ""))
+    stored_td = str(cached_entry.get("transform_digest", ""))
+    schema_compatible = (
+        stored_version == expected_contract.schema_version
+        and stored_fp == expected_contract.schema_fingerprint
+        and stored_td == expected_transform_digest
+    )
+    if not schema_compatible:
+        return StaleCacheAdjudication(
+            cache_key=cache_key,
+            usable=False,
+            status_code="STALE_REJECTED_CONTRACT_INCOMPATIBLE",
+            reason=(
+                f"schema_contract_drift:version={stored_version}!={expected_contract.schema_version};"
+                f"fingerprint_match={stored_fp == expected_contract.schema_fingerprint};"
+                f"transform_match={stored_td == expected_transform_digest}"
+            ),
+            age_seconds=age,
+            ttl_seconds=ttl,
+            grace_seconds=policy.grace_seconds,
+            schema_compatible=False,
+        )
+
+    max_age = ttl + policy.grace_seconds
+    if age > max_age:
+        return StaleCacheAdjudication(
+            cache_key=cache_key,
+            usable=False,
+            status_code="STALE_REJECTED_BEYOND_GRACE",
+            reason=f"age_{age}s_exceeds_ttl_plus_grace_{max_age}s",
+            age_seconds=age,
+            ttl_seconds=ttl,
+            grace_seconds=policy.grace_seconds,
+            schema_compatible=True,
+        )
+
+    bundle = MigrationBundle.from_dict(cached_entry["payload"])
+    return StaleCacheAdjudication(
+        cache_key=cache_key,
+        usable=True,
+        status_code="STALE_CACHE_SALVAGED",
+        reason=f"served_expired_compatible_snapshot_within_grace:age_{age}s<={max_age}s",
+        age_seconds=age,
+        ttl_seconds=ttl,
+        grace_seconds=policy.grace_seconds,
+        schema_compatible=True,
+        bundle=bundle,
     )

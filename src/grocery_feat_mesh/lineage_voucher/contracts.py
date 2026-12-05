@@ -20,6 +20,8 @@ class LineageVoucher:
     top_skus: tuple[str, ...]
     voucher_digest: str
     created_at: str
+    stale_age_seconds: float = 0.0
+    circuit_phase: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +37,8 @@ class LineageVoucher:
             "top_skus": list(self.top_skus),
             "voucher_digest": self.voucher_digest,
             "created_at": self.created_at,
+            "stale_age_seconds": self.stale_age_seconds,
+            "circuit_phase": self.circuit_phase,
         }
 
     @classmethod
@@ -52,6 +56,8 @@ class LineageVoucher:
             top_skus=tuple(str(x) for x in rec.get("top_skus", ())),
             voucher_digest=str(rec["voucher_digest"]),
             created_at=str(rec.get("created_at", "")),
+            stale_age_seconds=float(rec.get("stale_age_seconds", 0.0) or 0.0),
+            circuit_phase=str(rec.get("circuit_phase", "")),
         )
 
 
